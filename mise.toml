@@ -20,7 +20,7 @@ run = "cargo test -p bazel-kotlin-lsp --test record_fixture --test sync_fixture 
 description = "Download the pinned kotlin-lsp into .cache/kotlin-lsp"
 run = '''
 set -eu
-v=271.2085.0
+v=271.3588.0
 dir=.cache/kotlin-lsp/$v
 bin=$dir/kotlin-server-$v/bin/intellij-server
 if [ -x "$bin" ]; then echo "$PWD/$bin"; exit 0; fi
@@ -37,4 +37,4 @@ echo "$PWD/$bin"
 [tasks.probe]
 description = "Sync the fixture and probe it with the pinned kotlin-lsp"
 depends = ["kotlin-lsp:fetch"]
-run = "KOTLIN_LSP=$PWD/.cache/kotlin-lsp/271.2085.0/kotlin-server-271.2085.0/bin/intellij-server cargo test -p bazel-kotlin-lsp --test fixture_probe -- --ignored --test-threads=1"
+run = "KOTLIN_LSP=$PWD/.cache/kotlin-lsp/271.3588.0/kotlin-server-271.3588.0/bin/intellij-server cargo test -p bazel-kotlin-lsp --test fixture_probe -- --ignored --test-threads=1"

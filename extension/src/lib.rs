@@ -7,7 +7,7 @@ use zed_extension_api::{
 };
 
 const REPOSITORY: &str = "blacroix/bazel-kotlin-lsp";
-const KOTLIN_LSP_VERSION: &str = "271.2085.0";
+const KOTLIN_LSP_VERSION: &str = "271.3588.0";
 
 /// `lsp.bazel-kotlin-lsp.settings` in Zed's settings.
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -420,12 +420,12 @@ mod tests {
 
     #[test]
     fn kotlin_lsp_archive_per_platform() {
-        let base = "https://download.jetbrains.com/language-server/kotlin-server/271.2085.0";
+        let base = "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0";
         let (url, kind) = kotlin_lsp_archive(Os::Mac, Architecture::Aarch64).unwrap();
-        assert_eq!(url, format!("{base}/kotlin-server-271.2085.0-aarch64.sit"));
+        assert_eq!(url, format!("{base}/kotlin-server-271.3588.0-aarch64.sit"));
         assert!(matches!(kind, DownloadedFileType::Zip));
         let (url, kind) = kotlin_lsp_archive(Os::Linux, Architecture::X8664).unwrap();
-        assert_eq!(url, format!("{base}/kotlin-server-271.2085.0.tar.gz"));
+        assert_eq!(url, format!("{base}/kotlin-server-271.3588.0.tar.gz"));
         assert!(matches!(kind, DownloadedFileType::GzipTar));
         assert!(kotlin_lsp_archive(Os::Windows, Architecture::X8664).is_err());
     }

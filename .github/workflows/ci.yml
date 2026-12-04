@@ -64,7 +64,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .cache/kotlin-lsp
-          key: kotlin-lsp-271.2085.0-${{ runner.os }}-${{ runner.arch }}
+          key: kotlin-lsp-271.3588.0-${{ runner.os }}-${{ runner.arch }}
       - run: mise run probe
         env:
           BKL_PROBE_LOG_DIR: ${{ runner.temp }}/probe-logs

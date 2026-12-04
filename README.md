@@ -12,7 +12,7 @@ You need Bazel 8 or later (`bazelisk` or `bazel` on your `PATH`) and Zed's **Kot
 search "Kotlin"), which gives Zed the Kotlin language.
 
 The `extension` folder is a Zed extension, "Bazel Kotlin". On first use it downloads this project's release for your
-platform and kotlin-lsp 271.2085.0, then runs them for every Kotlin file.
+platform and kotlin-lsp 271.3588.0, then runs them for every Kotlin file.
 
 Until it is listed in Zed's extension registry, install it from a clone. Zed builds it with Rust, which must come from
 [rustup](https://rustup.rs) and answer outside any project: if `rustc` on your `PATH` is a mise (or asdf) shim, give it
@@ -94,7 +94,7 @@ out: open one as its own project to navigate it.
 - Tested in CI on Linux with Bazel 8.0.0 (with rules_kotlin 2.1.0, rules_java 8.6.0, rules_jvm_external 6.6), 8.8.2
   and 9.3.2 (with rules_kotlin 2.4.21, rules_java 9.9.0, rules_jvm_external 7.2), and on macOS with 9.3.2. Recent rule
   versions may themselves need a recent Bazel 8.x.
-- kotlin-lsp 271.2085.0.
+- kotlin-lsp 271.3588.0.
 
 ## Known limitations
 
