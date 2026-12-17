@@ -60,9 +60,18 @@ const WAIT: Duration = Duration::from_secs(10);
 
 impl Harness {
     fn start() -> Self {
+        Self::start_with_model(|_| None)
+    }
+
+    /// Starts on the model `model` returns, given the test's scratch folder, if it returns one.
+    fn start_with_model(model: impl FnOnce(&Path) -> Option<Vec<u8>>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let received = dir.path().join("received");
         let model_dir = dir.path().join("out/model");
+        if let Some(model) = model(dir.path()) {
+            std::fs::create_dir_all(&model_dir).unwrap();
+            std::fs::write(model_dir.join("workspace.json"), model).unwrap();
+        }
         let (steps, steps_rx) = channel();
         let syncer = Arc::new(FakeSyncer {
             steps: Mutex::new(steps_rx),
@@ -368,59 +377,78 @@ fn closing_the_editor_cancels_a_running_sync() {
     );
 }
 
-fn modified(path: &Path) -> std::time::SystemTime {
-    std::fs::metadata(path).unwrap().modified().unwrap()
+fn library_model(jar: &Path) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "modules": [],
+        "libraries": [{"name": "lib", "type": "COMPILE", "roots": [{"path": jar}]}],
+    }))
+    .unwrap()
 }
 
-/// Waits for the placeholder model, then dates it far in the past; returns its path and that date.
-fn aged_model(h: &Harness) -> (PathBuf, std::time::SystemTime) {
-    let file = h.model_dir.join("workspace.json");
-    let deadline = std::time::Instant::now() + WAIT;
-    while !file.exists() {
-        assert!(std::time::Instant::now() < deadline, "no placeholder model");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    (file, old)
-}
-
-fn first_sync(h: &Harness, changed: bool) {
+fn first_sync(h: &Harness) {
     let mut done = outcome("ok", None);
     done.model_dir = h.model_dir.clone();
-    done.summary.changed = changed;
     h.step(Step::Finish(Box::new(Ok(done))));
 }
 
-#[test]
-fn an_unchanged_first_sync_makes_kotlin_lsp_reimport() {
-    let mut h = Harness::start();
-    let (file, old) = aged_model(&h);
-    h.initialize(false);
-    first_sync(&h, false);
-    let deadline = std::time::Instant::now() + WAIT;
-    while modified(&file) == old {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the model was not touched after an unchanged first sync"
-        );
+/// Polls the model until `until` holds for its text, or fails after `wait`.
+fn wait_for_model(h: &Harness, wait: Duration, what: &str, until: impl Fn(&[u8]) -> bool) {
+    let file = h.model_dir.join("workspace.json");
+    let deadline = std::time::Instant::now() + wait;
+    while !std::fs::read(&file).is_ok_and(|m| until(&m)) {
+        assert!(std::time::Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn lib_roots(model: &[u8]) -> Value {
+    serde_json::from_slice::<Value>(model).unwrap()["libraries"][0]["roots"].clone()
+}
+
+#[test]
+fn a_library_whose_jars_were_missing_at_startup_is_emptied_then_restored() {
+    let mut jar = PathBuf::new();
+    let mut h = Harness::start_with_model(|dir| {
+        jar = dir.join("lib.jar");
+        Some(library_model(&jar))
+    });
+    let model = library_model(&jar);
+    h.initialize(false);
+    let deadline = std::time::Instant::now() + WAIT;
+    while *h.syncer.runs.lock().unwrap() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no sync started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(&jar, "").unwrap();
+    first_sync(&h);
+    wait_for_model(&h, WAIT, "the library was not emptied", |m| {
+        lib_roots(m) == json!([])
+    });
+    wait_for_model(
+        &h,
+        bazel_kotlin_lsp::proxy::refresh::GAP + WAIT,
+        "the model was not restored",
+        |m| m == model,
+    );
     h.finish();
 }
 
 #[test]
-fn a_rewritten_model_is_not_touched_again() {
-    let mut h = Harness::start();
-    let (file, old) = aged_model(&h);
+fn libraries_on_disk_at_startup_are_left_alone() {
+    let mut jar = PathBuf::new();
+    let mut h = Harness::start_with_model(|dir| {
+        jar = dir.join("lib.jar");
+        std::fs::write(&jar, "").unwrap();
+        Some(library_model(&jar))
+    });
+    let model = library_model(&jar);
     h.initialize(false);
-    first_sync(&h, true);
+    first_sync(&h);
     h.assert_quiet();
-    assert_eq!(modified(&file), old);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        std::fs::read(h.model_dir.join("workspace.json")).unwrap(),
+        model
+    );
     h.finish();
 }

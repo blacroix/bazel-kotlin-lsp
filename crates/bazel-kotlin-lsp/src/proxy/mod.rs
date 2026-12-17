@@ -5,6 +5,7 @@
 mod control;
 pub mod init;
 mod library;
+pub mod refresh;
 mod report;
 mod schedule;
 mod watch;
@@ -284,6 +285,7 @@ where
         }
         Mode::Bazel(mut bazel) => {
             let (events, handle) = control::spawn(
+                &bazel.model_dir,
                 bazel.syncer.clone(),
                 bazel.watch.take(),
                 bazel.notice.take().map(|n| *n),

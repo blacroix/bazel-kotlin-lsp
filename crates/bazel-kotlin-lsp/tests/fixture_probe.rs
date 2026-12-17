@@ -3,7 +3,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bazel_kotlin_lsp::proxy::refresh;
 use bazel_kotlin_lsp::sync::run_sync;
+use bkl_core::cache::write_if_changed;
 use bkl_probe::cases::position_of;
 use bkl_probe::client::Client;
 use bkl_probe::{CaseResult, ProbeArgs, definition_case, file_uri};
@@ -250,6 +252,130 @@ fn model_change_is_picked_up_live() {
     assert!(
         after.0,
         "the new dependency was not picked up within 60 s: {after:?}"
+    );
+}
+
+/// kotlin-lsp alone on `model_dir`, initialized.
+fn direct(root: &Path, model_dir: &Path, scratch: &Path) -> Client {
+    let args = probe_args(root, model_dir, scratch);
+    let client = Client::spawn(&args.server, args.log.as_deref()).unwrap();
+    let init = client
+        .request(
+            "initialize",
+            json!({
+                "processId": std::process::id(),
+                "rootUri": file_uri(root),
+                "workspaceFolders": [{"uri": file_uri(root), "name": "fixture"}],
+                "initializationOptions": {
+                    "projects": [{"type": "json", "path": file_uri(model_dir)}],
+                    "indexDir": scratch.join("index"),
+                },
+                "capabilities": {
+                    "workspace": {"configuration": true, "workspaceFolders": true, "didChangeWatchedFiles": {"dynamicRegistration": true}},
+                    "window": {"workDoneProgress": true},
+                    "textDocument": {"definition": {"linkSupport": false}, "synchronization": {}}
+                }
+            }),
+            Duration::from_secs(300),
+        )
+        .unwrap();
+    assert!(init.get("error").is_none(), "{init}");
+    client.notify("initialized", json!({})).unwrap();
+    client
+        .notify("workspace/didChangeConfiguration", json!({"settings": {}}))
+        .unwrap();
+    client
+}
+
+/// Pins why the proxy empties and restores libraries (`proxy::refresh`): kotlin-lsp keeps a library whose jars
+/// were missing at import unresolved until the library changes in the model. If touching the model starts to
+/// work, the proxy can go back to doing only that.
+#[test]
+#[ignore = "needs Bazel, network and KOTLIN_LSP"]
+fn jars_missing_at_import_resolve_only_after_their_library_changes() {
+    let s = Synced::new();
+    let outcome = run_sync(&s.options()).unwrap();
+    let root = s.fixture.path();
+    let file = outcome.model_dir.join("workspace.json");
+    let model = std::fs::read(&file).unwrap();
+    let ws = support::workspace_json(&outcome.model_dir);
+    let serialization: Vec<&serde_json::Value> = ws["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| {
+            l["name"]
+                .as_str()
+                .unwrap()
+                .contains("kotlinx_serialization_core")
+        })
+        .collect();
+    let jars: Vec<PathBuf> = serialization
+        .iter()
+        .flat_map(|l| l["roots"].as_array().unwrap())
+        .map(|r| PathBuf::from(r["path"].as_str().unwrap()))
+        .collect();
+    assert!(!jars.is_empty(), "{ws}");
+    let hidden = |p: &Path| p.with_extension("jar.hidden");
+    for jar in &jars {
+        std::fs::rename(jar, hidden(jar)).unwrap();
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let client = direct(root, &outcome.model_dir, scratch.path());
+    let app = "app/src/main/kotlin/fixture/app/App.kt";
+    open(&client, root, app);
+    let loaded = definition(
+        &client,
+        root,
+        app,
+        "import fixture.greeting.Greeter",
+        "Greeter",
+        "modules/greeting/src/main/kotlin/",
+        Instant::now() + Duration::from_secs(400),
+    );
+    assert!(loaded.0, "the model never loaded: {loaded:?}");
+    let serial_name = |wait: Duration| {
+        definition(
+            &client,
+            root,
+            app,
+            "import kotlinx.serialization.SerialName",
+            "SerialName",
+            "-sources.jar!/",
+            Instant::now() + wait,
+        )
+    };
+    let missing = serial_name(Duration::ZERO);
+    assert!(!missing.0, "resolved without its jars: {missing:?}");
+
+    for jar in &jars {
+        std::fs::rename(hidden(jar), jar).unwrap();
+    }
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+        .unwrap();
+    let touched = serial_name(Duration::from_secs(20));
+    assert!(
+        !touched.0,
+        "touching the model now re-reads the jars: {touched:?}"
+    );
+
+    let names = serialization
+        .iter()
+        .map(|l| l["name"].as_str().unwrap().to_string())
+        .collect();
+    let variant = refresh::without_roots(&model, &names).unwrap();
+    write_if_changed(&file, &variant).unwrap();
+    std::thread::sleep(refresh::GAP);
+    write_if_changed(&file, &model).unwrap();
+    let refreshed = serial_name(Duration::from_secs(60));
+    client.shutdown();
+    assert!(
+        refreshed.0,
+        "still unresolved after the library changed and came back: {refreshed:?}"
     );
 }
 
