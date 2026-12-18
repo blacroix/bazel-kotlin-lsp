@@ -136,7 +136,7 @@ fn failing_sync(fake: FakeBazel) -> Failure {
     let err = run_sync(&opts).unwrap_err().to_string();
     Failure {
         err,
-        log: out.join("sync.log"),
+        log: out.join("sync-problem.log"),
         bazel,
         _dir: t,
     }
@@ -188,6 +188,22 @@ fn failed_build_shows_stderr_command_and_log() {
     });
     assert!(f.err.contains("Bazel build failed (exit 2)"), "{}", f.err);
     assert!(f.err.contains("ERROR: fake build failure"), "{}", f.err);
+    assert_reports(&f, "build");
+}
+
+#[test]
+fn the_first_errors_of_a_long_build_are_reported() {
+    let f = failing_sync(FakeBazel {
+        build: r#"echo 'ERROR: /ws/a/BUILD:1:1: first cause' >&2
+i=0; while [ $i -lt 30 ]; do echo "INFO: line $i" >&2; i=$((i+1)); done
+echo 'ERROR: command succeeded, but there were loading phase errors' >&2; exit 2"#,
+        ..Default::default()
+    });
+    assert!(
+        f.err.contains("ERROR: /ws/a/BUILD:1:1: first cause"),
+        "{}",
+        f.err
+    );
     assert_reports(&f, "build");
 }
 
@@ -439,7 +455,15 @@ fn partial_sync_records_the_failed_build() {
             .any(|l| l.contains("fake compile failure")),
         "{reason:?}"
     );
-    assert_eq!(reason.log, Some(outcome.out_dir.join("sync.log")));
+    assert_eq!(
+        reason.errors,
+        ["ERROR: /ws/broken/BUILD.bazel:3:1: fake compile failure"]
+    );
+    assert_eq!(reason.log, Some(outcome.out_dir.join("sync-problem.log")));
+    assert_eq!(
+        outcome.summary.log,
+        outcome.out_dir.join("sync-problem.log")
+    );
     let saved = std::fs::read_to_string(outcome.out_dir.join("sync-summary.json")).unwrap();
     assert!(saved.contains("fake compile failure"), "{saved}");
 }
@@ -497,4 +521,33 @@ fn sync_records_which_workspace_owns_the_cache() {
     let owner = bkl_core::cache::read_owner(&dirs[0]).expect("owner.json");
     assert_eq!(owner.workspace, dir);
     assert!(owner.last_used >= before, "{owner:?}");
+}
+
+#[test]
+fn a_later_sync_keeps_the_log_a_problem_points_at() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().to_path_buf();
+    std::fs::write(dir.join("MODULE.bazel"), "").unwrap();
+    let mut opts = options(&dir);
+    opts.bazel = Some(
+        FakeBazel {
+            build: PARTIAL_STDLIB_BUILD,
+            ..Default::default()
+        }
+        .install(&dir),
+    );
+    let partial = run_sync(&opts).unwrap();
+    let kept = partial.summary.partial_reason.unwrap().log.unwrap();
+
+    FakeBazel {
+        build: STDLIB_BUILD,
+        ..Default::default()
+    }
+    .install(&dir);
+    let ok = run_sync(&opts).unwrap();
+    assert_eq!(ok.summary.status, "ok");
+    assert_eq!(ok.summary.log, ok.out_dir.join("sync.log"));
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
+    assert!(read(&kept).contains("fake compile failure"));
+    assert!(!read(&ok.summary.log).contains("fake compile failure"));
 }

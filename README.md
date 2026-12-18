@@ -70,7 +70,8 @@ Zed runs it through the settings in [Install](#install-zed-macos-or-linux).
 The proxy finds the repository from the folder the editor starts it in (in Zed, the project folder). `sync`'s flags
 (`--workspace`, `--scope-dir`, `--target`, `--bazel`, `--shared-output-base`) go before `--`. The proxy writes only
 LSP messages to stdout; its own notes and kotlin-lsp's go to stderr (Zed's language server log), and Bazel's output
-goes to `sync.log` in the cache folder.
+goes to `sync.log` in the cache folder. The log of the last sync that failed or was incomplete stays in
+`sync-problem.log`, which the editor's warning points at.
 
 ### On the command line
 

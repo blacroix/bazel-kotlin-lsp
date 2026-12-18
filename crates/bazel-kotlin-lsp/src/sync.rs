@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::bazel::{Bazel, BazelRun, BuildOutcome, Cancel, classify_build, find_bazel};
 
 const CONFIG_FILE: &str = ".bazel-kotlin.toml";
+const PROBLEM_LOG: &str = "sync-problem.log";
 
 #[derive(Debug, Clone, Default)]
 pub struct SyncOptions {
@@ -99,6 +100,9 @@ pub struct SyncError {
     pub message: String,
     pub command: Option<String>,
     pub stderr_tail: Vec<String>,
+    /// Bazel's first errors that name a cause, which a long build pushes out of the tail.
+    #[serde(default)]
+    pub errors: Vec<String>,
     pub log: Option<PathBuf>,
 }
 
@@ -115,6 +119,7 @@ impl SyncError {
             message: message.into(),
             command: Some(run.command_line.clone()),
             stderr_tail: run.stderr_tail.clone(),
+            errors: run.errors.clone(),
             log: Some(log.to_path_buf()),
         }
     }
@@ -126,7 +131,8 @@ impl fmt::Display for SyncError {
         if let Some(command) = &self.command {
             write!(f, "\nReproduce: {command}")?;
         }
-        for line in &self.stderr_tail {
+        let earlier = self.errors.iter().filter(|l| !self.stderr_tail.contains(l));
+        for line in earlier.chain(&self.stderr_tail) {
             write!(f, "\n  {line}")?;
         }
         if let Some(log) = &self.log {
@@ -235,15 +241,18 @@ pub fn run_sync(opts: &SyncOptions) -> Result<SyncOutcome, SyncError> {
 
     let mut timer = Timer(BTreeMap::new(), Instant::now());
     let mut result = sync_in(opts, &start_dir, &root, &layout, &out_dir, &log, &mut timer);
+    let mut summary_log = log.clone();
     if result.is_err() && opts.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
         result = Err(SyncError::new("sync cancelled"));
+    } else if let Some(kept) = keep_problem_log(&log, &out_dir.join(PROBLEM_LOG), &mut result) {
+        summary_log = kept;
     }
     let summary = match &result {
         Ok((summary, _)) => summary.clone(),
         Err(e) => SyncSummary {
             status: "failed".into(),
             error: Some(e.to_string()),
-            log: log.clone(),
+            log: summary_log,
             timings_ms: timer.0.clone(),
             ..Default::default()
         },
@@ -258,6 +267,34 @@ pub fn run_sync(opts: &SyncOptions) -> Result<SyncOutcome, SyncError> {
         summary,
         local_module_dirs,
     })
+}
+
+/// Copies the log of a sync that went wrong and points its report there, so the next sync, which empties the log,
+/// leaves what the report names. Returns the copy.
+fn keep_problem_log(
+    log: &Path,
+    kept: &Path,
+    result: &mut Result<(SyncSummary, Vec<PathBuf>), SyncError>,
+) -> Option<PathBuf> {
+    if matches!(result, Ok((summary, _)) if summary.status == "ok") {
+        return None;
+    }
+    std::fs::copy(log, kept).ok()?;
+    let repoint = |path: &mut Option<PathBuf>| {
+        if path.as_deref() == Some(log) {
+            *path = Some(kept.to_path_buf());
+        }
+    };
+    match result {
+        Ok((summary, _)) => {
+            summary.log = kept.to_path_buf();
+            if let Some(reason) = &mut summary.partial_reason {
+                repoint(&mut reason.log);
+            }
+        }
+        Err(e) => repoint(&mut e.log),
+    }
+    Some(kept.to_path_buf())
 }
 
 fn sync_in(

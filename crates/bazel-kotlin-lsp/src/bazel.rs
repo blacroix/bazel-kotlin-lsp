@@ -14,6 +14,7 @@ use bkl_core::aspect_template::{ASPECT, ASPECT_REPO};
 use bkl_core::version::{BazelVersion, parse_bazel_version};
 
 const STDERR_TAIL: usize = 20;
+const FIRST_ERRORS: usize = 10;
 
 #[derive(Debug, Clone)]
 pub struct Bazel {
@@ -79,7 +80,16 @@ pub struct BazelRun {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr_tail: Vec<String>,
+    /// Bazel's first `ERROR:` and `FATAL:` lines that name a cause.
+    pub errors: Vec<String>,
     pub command_line: String,
+}
+
+/// Whether a stderr line is a Bazel error that says what went wrong, not only that something did.
+pub fn is_specific_error(line: &str) -> bool {
+    (line.starts_with("ERROR:") || line.starts_with("FATAL:"))
+        && !line.contains("Build did NOT complete successfully")
+        && !line.contains("command succeeded, but")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,11 +241,15 @@ impl Bazel {
             buf
         });
         let mut tail = VecDeque::with_capacity(STDERR_TAIL);
+        let mut errors = Vec::new();
         for line in BufReader::new(child.stderr.take().expect("piped")).lines() {
             let line = line.unwrap_or_default();
             writeln!(log, "{line}")?;
             if self.echo {
                 eprintln!("{line}");
+            }
+            if errors.len() < FIRST_ERRORS && is_specific_error(&line) {
+                errors.push(line.clone());
             }
             if tail.len() == STDERR_TAIL {
                 tail.pop_front();
@@ -248,6 +262,7 @@ impl Bazel {
             exit_code: status.code().unwrap_or(-1),
             stdout,
             stderr_tail: tail.into(),
+            errors,
             command_line,
         })
     }
@@ -267,6 +282,21 @@ mod tests {
             echo: false,
             cancel: None,
         }
+    }
+
+    #[test]
+    fn specific_errors_name_a_cause() {
+        assert!(is_specific_error(
+            "ERROR: /ws/a/BUILD:3:1: no such package 'b'"
+        ));
+        assert!(is_specific_error("FATAL: bazel crashed"));
+        assert!(!is_specific_error("INFO: ERROR: quoted"));
+        assert!(!is_specific_error(
+            "ERROR: Build did NOT complete successfully"
+        ));
+        assert!(!is_specific_error(
+            "ERROR: command succeeded, but there were loading phase errors"
+        ));
     }
 
     #[test]

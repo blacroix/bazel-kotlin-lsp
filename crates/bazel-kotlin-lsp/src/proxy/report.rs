@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::bazel::is_specific_error;
 use crate::sync::{SyncError, SyncOutcome};
 
 const TITLE: &str = "Bazel sync";
@@ -294,7 +295,7 @@ fn prompt(result: &Result<SyncOutcome, SyncError>) -> Option<Prompt> {
 /// Zed renders prompt text as Markdown.
 fn markdown(headline: &str, e: &SyncError) -> String {
     let mut parts = vec![format!("**{headline}:** {}", e.message)];
-    let lines = highlights(&e.stderr_tail);
+    let lines = highlights(e);
     if !lines.is_empty() {
         parts.push(format!("```\n{}\n```", lines.join("\n")));
     }
@@ -309,7 +310,7 @@ fn markdown(headline: &str, e: &SyncError) -> String {
 
 pub fn describe(headline: &str, e: &SyncError) -> String {
     let mut lines = vec![format!("{headline}: {}", e.message)];
-    lines.extend(highlights(&e.stderr_tail).into_iter().map(str::to_string));
+    lines.extend(highlights(e).into_iter().map(str::to_string));
     if let Some(command) = &e.command {
         lines.push(format!("Reproduce: {command}"));
     }
@@ -319,13 +320,21 @@ pub fn describe(headline: &str, e: &SyncError) -> String {
     lines.join("\n")
 }
 
-/// Bazel's own error lines from the end of its stderr, else its last lines.
-fn highlights(tail: &[String]) -> Vec<&str> {
+/// Bazel's first errors that name a cause, else its error lines from the end of its stderr, else its last lines.
+fn highlights(e: &SyncError) -> Vec<&str> {
+    if !e.errors.is_empty() {
+        return e
+            .errors
+            .iter()
+            .take(SHOWN_LINES)
+            .map(String::as_str)
+            .collect();
+    }
+    let tail = &e.stderr_tail;
     let errors: Vec<&str> = tail
         .iter()
         .map(String::as_str)
-        .filter(|l| l.starts_with("ERROR:") || l.starts_with("FATAL:"))
-        .filter(|l| !l.contains("Build did NOT complete successfully"))
+        .filter(|l| is_specific_error(l))
         .collect();
     let lines = if errors.is_empty() {
         tail.iter().map(String::as_str).collect()
@@ -339,25 +348,45 @@ fn highlights(tail: &[String]) -> Vec<&str> {
 mod tests {
     use super::*;
 
-    fn lines(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+    fn tail(v: &[&str]) -> SyncError {
+        SyncError {
+            stderr_tail: v.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn highlights_prefer_error_lines() {
-        let tail = lines(&[
+        let e = tail(&[
             "ERROR: a",
             "INFO: x",
             "FATAL: b",
             "ERROR: Build did NOT complete successfully",
         ]);
-        assert_eq!(highlights(&tail), ["ERROR: a", "FATAL: b"]);
+        assert_eq!(highlights(&e), ["ERROR: a", "FATAL: b"]);
     }
 
     #[test]
     fn highlights_fall_back_to_the_last_lines() {
-        let tail = lines(&["1", "2", "3", "4", "5", "6", "7"]);
-        assert_eq!(highlights(&tail), ["3", "4", "5", "6", "7"]);
+        let e = tail(&["1", "2", "3", "4", "5", "6", "7"]);
+        assert_eq!(highlights(&e), ["3", "4", "5", "6", "7"]);
+    }
+
+    #[test]
+    fn highlights_show_the_first_errors_over_the_tail() {
+        let mut e = tail(&[
+            "INFO: Elapsed time: 346s",
+            "ERROR: command succeeded, but there were loading phase errors",
+        ]);
+        e.errors = (1..=7)
+            .map(|i| format!("ERROR: /ws/{i}/BUILD:1:1: no such target"))
+            .collect();
+        assert_eq!(
+            highlights(&e),
+            (1..=5)
+                .map(|i| format!("ERROR: /ws/{i}/BUILD:1:1: no such target"))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -377,6 +406,7 @@ mod tests {
             command: Some("bazelisk build //...".into()),
             stderr_tail: vec!["ERROR: /ws/b/BUILD.bazel:1:1: no such target".into()],
             log: Some("/c/sync.log".into()),
+            ..Default::default()
         })
     }
 

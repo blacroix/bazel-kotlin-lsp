@@ -256,6 +256,7 @@ fn failure_shows_message_with_log_path() {
         command: Some("bazelisk build //...".into()),
         stderr_tail: tail,
         log: Some("/c/sync.log".into()),
+        ..Default::default()
     }))));
     h.assert_quiet();
 
@@ -303,6 +304,7 @@ fn partial_sync_shows_a_warning_with_its_reason() {
             command: Some("bazelisk build --keep_going".into()),
             stderr_tail: vec!["ERROR: /ws/b/BUILD.bazel:1:1: compile failed".into()],
             log: Some("/c/sync.log".into()),
+            ..Default::default()
         }),
     )))));
     let shown = h.next();
