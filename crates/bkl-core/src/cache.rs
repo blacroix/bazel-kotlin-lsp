@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 /// The folder under the cache root that holds one folder per workspace.
 const CACHE_DIR: &str = "bazel-kotlin-lsp";
 const OWNER_FILE: &str = "owner.json";
+const LIBRARY_SOURCES: &str = "library-sources";
 /// Prefix of a workspace folder renamed for deletion; an interrupted deletion leaves it behind.
 pub const TRASH_PREFIX: &str = ".trash-";
 const DAY_SECS: u64 = 24 * 3600;
@@ -29,6 +30,20 @@ pub fn cache_root(env: &dyn Fn(&str) -> Option<String>, macos: bool) -> Option<P
         return absolute("HOME").map(|h| h.join("Library/Caches"));
     }
     absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".cache")))
+}
+
+/// Whether `dir` is inside some workspace's [`CacheLayout::library_sources_dir`] under `cache_root`.
+pub fn is_library_sources(cache_root: &Path, dir: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let dir = real(dir);
+    let Ok(rest) = dir.strip_prefix(real(&cache_root.join(CACHE_DIR))) else {
+        return false;
+    };
+    let mut parts = rest.components();
+    parts.next().is_some()
+        && parts
+            .next()
+            .is_some_and(|c| c.as_os_str() == LIBRARY_SOURCES)
 }
 
 /// First 16 hex characters of the SHA-256 of the workspace root's path.
@@ -101,7 +116,7 @@ impl CacheLayout {
 
     /// Library files written for editors that cannot open kotlin-lsp's `jar:` addresses.
     pub fn library_sources_dir(&self) -> PathBuf {
-        self.dir.join("library-sources")
+        self.dir.join(LIBRARY_SOURCES)
     }
 
     pub fn scope_decision_file(&self) -> PathBuf {
@@ -421,5 +436,20 @@ mod tests {
         drop(second_lock);
         let (again, _again_lock) = layout.lock_index_dir().unwrap();
         assert_eq!(again, second, "a released folder is reused");
+    }
+
+    #[test]
+    fn library_sources_are_recognised_below_any_workspace_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let layout = CacheLayout::for_workspace(root, Path::new("/ws"));
+        let nested = layout.library_sources_dir().join("jar/x.jar!/pkg");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(is_library_sources(root, &nested));
+        assert!(is_library_sources(root, &layout.library_sources_dir()));
+        assert!(!is_library_sources(root, &layout.dir));
+        assert!(!is_library_sources(root, &layout.output_base()));
+        assert!(!is_library_sources(root, Path::new("/ws/library-sources")));
+        assert!(!is_library_sources(&root.join("elsewhere"), &nested));
     }
 }

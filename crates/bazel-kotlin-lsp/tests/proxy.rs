@@ -210,6 +210,49 @@ fn passthrough_outside_bazel() {
     assert_eq!(out, reply.as_bytes());
 }
 
+/// Zed starts a server in each folder holding an open library file after a restart: no kotlin-lsp may start there.
+#[test]
+fn library_sources_get_a_server_that_starts_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    let layout = bkl_core::cache::CacheLayout::for_workspace(&dir.join("cache"), Path::new("/ws"));
+    let folder = layout
+        .library_sources_dir()
+        .join("jar/lib-sources.jar!/pkg");
+    std::fs::create_dir_all(&folder).unwrap();
+    let started = dir.join("started");
+    let mut proxy = Command::new(env!("CARGO_BIN_EXE_bazel-kotlin-lsp"))
+        .arg("proxy")
+        .arg("--workspace")
+        .arg(&folder)
+        .arg("--cache-root")
+        .arg(dir.join("cache"))
+        .args(["--", "sh", "-c", r#"touch "$0""#])
+        .arg(&started)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = proxy.stdin.take().unwrap();
+    for msg in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+        json!({"jsonrpc": "2.0", "method": "exit"}),
+    ] {
+        stdin.write_all(&framed(&msg.to_string())).unwrap();
+    }
+    drop(stdin);
+    assert!(wait_with_timeout(&mut proxy, Duration::from_secs(20)).success());
+    let mut out = Vec::new();
+    proxy.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    let replies = messages(&out);
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert_eq!(replies[0]["result"]["capabilities"], json!({}));
+    assert_eq!(replies[1]["id"], 2);
+    assert!(!started.exists(), "kotlin-lsp was started");
+}
+
 #[test]
 fn child_exit_ends_proxy_with_its_code() {
     let t = tempfile::tempdir().unwrap();

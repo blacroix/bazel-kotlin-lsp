@@ -3,6 +3,7 @@
 //! stdout is the editor's LSP channel: nothing but LSP messages may ever be written to it.
 
 mod control;
+mod idle;
 pub mod init;
 mod library;
 pub mod refresh;
@@ -18,6 +19,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bkl_core::cache::is_library_sources;
 use bkl_core::model::PLACEHOLDER;
 use bkl_lsp::{read_body, write_body};
 use serde::Deserialize;
@@ -150,12 +152,27 @@ pub fn log(message: &str) {
 
 /// Runs the proxy on stdin and stdout; returns the exit code.
 pub fn run(opts: ProxyOptions) -> i32 {
-    let cleanup = opts
-        .sync
-        .cache_root
+    let cache_root = opts.sync.cache_root.clone().or_else(platform_cache_root);
+    let cleanup = cache_root
         .clone()
-        .or_else(platform_cache_root)
         .map(|cache_root| std::thread::spawn(move || remove_stale_caches(cache_root)));
+    if cache_root
+        .as_deref()
+        .is_some_and(|root| is_library_sources(root, &opts.sync.start_dir))
+    {
+        log(&format!(
+            "{} holds library sources written by the proxy; serving nothing there",
+            opts.sync.start_dir.display()
+        ));
+        let code = idle::serve_idle(io::stdin(), io::stdout()).unwrap_or_else(|e| {
+            log(&format!("{e}"));
+            1
+        });
+        if let Some(cleanup) = cleanup {
+            let _ = cleanup.join();
+        }
+        return code;
+    }
     // Held until the proxy exits: kotlin-lsp keeps the index open while it runs.
     let mut _index_lock = None;
     let mode = match locate(&opts.sync) {
